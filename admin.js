@@ -80,6 +80,7 @@ function loginView(msg = '') {
 // ---------- Ramen med meny ----------
 const PAGES = [
   ['', '📊', 'Översikt', overviewPage],
+  ['butik', '🛍️', 'Butik', shopPage],
   ['lankar', '🔗', 'Reklamlänkar', linksPage],
   ['nyheter', '📣', 'Nyheter', newsPage],
   ['varor', '🥫', 'Varor', foodsPage],
@@ -488,4 +489,176 @@ async function feedbackPage(main) {
     if (!(await confirmBox('Ta bort tipset?', ''))) return;
     try { await deleteDoc(doc(db, 'feedback', b.dataset.del)); toast('Borttaget.'); feedbackPage(main); } catch (ex) { toast(errText(ex)); }
   }));
+}
+
+// ---------- Butik (viktresan.online/butik) ----------
+// Produkter syns för alla när de är aktiva. Inköpspris och leverantör ligger separat och syns bara för admin.
+const SUPPLIERS = [
+  ['bs', 'BS Dropshipping', 'https://www.bsdropshipping.com/'],
+  ['cj', 'CJdropshipping', 'https://cjdropshipping.com/'],
+  ['other', 'Annan', '']
+];
+const SHOP_DEFAULT = { freeShippingOver: 499, shippingPrice: 49, open: false, notice: '',
+  categories: [{ id: 'mata', name: 'Mäta', emoji: '📏' }, { id: 'trana', name: 'Träna', emoji: '🏃' }, { id: 'kok', name: 'Kök och mat', emoji: '🥗' }, { id: 'vardag', name: 'Vardag', emoji: '💧' }] };
+const kr = (n) => (n == null || isNaN(n) ? '–' : `${Math.round(n).toLocaleString('sv-SE')} kr`);
+const slugify = (s) => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+// Vinst per såld vara: pris utan moms − inköp − frakt − Stripe (ca 1,5 % + 1,80 kr).
+function margin(price, cost, ship) {
+  if (!price) return null;
+  const ex = price / 1.25;
+  const fee = price * 0.015 + 1.8;
+  const profit = ex - (cost || 0) - (ship || 0) - fee;
+  return { ex, fee, profit, pct: (profit / ex) * 100 };
+}
+
+async function loadShop() {
+  const [p, priv, set] = await Promise.all([getDocs(collection(db, 'products')), getDocs(collection(db, 'productsPrivate')).catch(() => null), getDoc(doc(db, 'shop', 'settings')).catch(() => null)]);
+  const privMap = Object.fromEntries(priv ? priv.docs.map((d) => [d.id, d.data()]) : []);
+  const products = p.docs.map((d) => ({ id: d.id, ...d.data(), _p: privMap[d.id] || {} }))
+    .sort((a, b) => (a.sort ?? 999) - (b.sort ?? 999) || String(a.title).localeCompare(String(b.title), 'sv'));
+  return { products, settings: { ...SHOP_DEFAULT, ...(set?.exists() ? set.data() : {}) } };
+}
+
+async function shopPage(main) {
+  const { products, settings } = await loadShop();
+  const catName = (k) => { const c = settings.categories.find((x) => x.id === k); return c ? `${c.emoji || ''} ${c.name}` : '–'; };
+  const active = products.filter((p) => p.active).length;
+  main.innerHTML = `
+    <div class="between"><div><h1>Butik</h1><span class="muted">${products.length} produkter · ${active} visas i butiken</span></div>
+      <div class="row"><a class="btn outline" href="https://viktresan.online/butik/" target="_blank" rel="noopener">Visa butiken ↗</a><button class="btn primary" data-new>+ Ny produkt</button></div></div>
+    <div class="card stack"><h2>Hitta produkter</h2>
+      <p class="small muted" style="margin:0">Leta upp en produkt hos leverantören, kopiera länken, bilderna och priset, och tryck <b>+ Ny produkt</b>. Välj gärna produkter från <b>lager i EU</b>, då blir leveransen snabbare och det blir inga tullavgifter för kunden.</p>
+      <div class="row" style="flex-wrap:wrap">${SUPPLIERS.filter((s) => s[2]).map(([, n, u]) => `<a class="btn outline sm" href="${u}" target="_blank" rel="noopener">${n} ↗</a>`).join('')}</div></div>
+    ${products.length ? `<div class="card flush"><table>
+      <thead><tr><th>Produkt</th><th class="hide-m">Kategori</th><th class="r">Pris</th><th class="r hide-m">Vinst/st</th><th>Status</th></tr></thead>
+      <tbody>${products.map((p) => { const m = margin(p.price, p._p.cost, p._p.shipCost); return `<tr class="click" data-id="${esc(p.id)}">
+        <td><div class="row" style="gap:10px">${p.images?.[0] ? `<img src="${esc(p.images[0])}" alt="" width="44" height="44" style="border-radius:10px;object-fit:cover;flex-shrink:0">` : '<span style="width:44px;height:44px;border-radius:10px;background:#F3F0F6;flex-shrink:0"></span>'}
+          <div><b>${esc(p.title)}</b><div class="small muted">${esc((SUPPLIERS.find((s) => s[0] === p._p.supplier) || [, 'Ingen leverantör'])[1])}</div></div></div></td>
+        <td class="hide-m">${esc(catName(p.category))}</td><td class="r num"><b>${kr(p.price)}</b></td>
+        <td class="r num hide-m" style="color:${m && m.profit < 0 ? 'var(--danger)' : 'inherit'}">${m && p._p.cost != null ? kr(m.profit) : '–'}</td>
+        <td>${p.active ? '<span class="chip good">Visas</span>' : '<span class="chip off">Dold</span>'}</td></tr>`; }).join('')}</tbody></table></div>`
+      : '<div class="card"><p class="muted" style="margin:0">Inga produkter än. Tryck <b>+ Ny produkt</b> för att lägga in den första.</p></div>'}
+    <div class="card stack">
+      <div class="between"><h2>Inställningar</h2><button class="btn outline sm" data-settings>Ändra</button></div>
+      <table>
+        <tr><td>Fri frakt över</td><td class="r"><b>${kr(settings.freeShippingOver)}</b></td></tr>
+        <tr><td>Fraktpris annars</td><td class="r"><b>${kr(settings.shippingPrice)}</b></td></tr>
+        <tr><td>Kategorier</td><td class="r">${esc(settings.categories.map((c) => `${c.emoji || ''} ${c.name}`).join(' · '))}</td></tr>
+        <tr><td>Meddelande i butiken</td><td class="r">${esc(settings.notice || '–')}</td></tr>
+        <tr><td>Kassan</td><td class="r">${settings.open ? '<span class="chip good">Öppen</span>' : '<span class="chip off">Kommer snart</span>'}</td></tr>
+      </table>
+      <p class="small muted" style="margin:0">Kassan öppnas när kortbetalning (Stripe) är kopplad.</p>
+    </div>`;
+  main.querySelector('[data-new]').onclick = () => editProduct(main, null, settings);
+  main.querySelectorAll('[data-id]').forEach((r) => (r.onclick = () => editProduct(main, products.find((p) => p.id === r.dataset.id), settings)));
+  main.querySelector('[data-settings]').onclick = () => editShopSettings(main, settings);
+}
+
+function editProduct(main, p, settings) {
+  const e = p || { active: false, images: [], _p: { supplier: 'cj' } };
+  const pr = e._p || {};
+  const m = modal(`
+    <h2>${p ? 'Ändra produkt' : 'Ny produkt'}</h2>
+    <div class="field"><label>Namn</label><input class="input" id="pt" maxlength="90" value="${esc(e.title || '')}" placeholder="t.ex. Smart badrumsvåg"></div>
+    <div class="grid g2">
+      <div class="field"><label>Pris (kr, inkl. moms)</label><input class="input" id="pp" inputmode="decimal" value="${e.price ?? ''}"></div>
+      <div class="field"><label>Före-pris (valfritt)</label><input class="input" id="pc" inputmode="decimal" value="${e.comparePrice ?? ''}" placeholder="Visas överstruket"></div>
+    </div>
+    <div class="grid g2">
+      <div class="field"><label>Kategori</label><select class="input" id="pk">${settings.categories.map((c) => `<option value="${esc(c.id)}" ${c.id === e.category ? 'selected' : ''}>${esc(c.emoji || '')} ${esc(c.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>Leveranstid</label><input class="input" id="pd" maxlength="40" value="${esc(e.delivery || '5–10 arbetsdagar')}"></div>
+    </div>
+    <div class="field"><label>Beskrivning</label><textarea class="input" id="pde" maxlength="3000" style="min-height:120px">${esc(e.description || '')}</textarea></div>
+    <div class="field"><label>Bilder (en länk per rad, första bilden visas först)</label><textarea class="input" id="pi" placeholder="https://...">${esc((e.images || []).join('\n'))}</textarea></div>
+    <div data-prev class="row" style="flex-wrap:wrap;gap:6px"></div>
+    <div class="grid g2">
+      <div class="field"><label>Etikett (valfritt)</label><input class="input" id="pb" maxlength="20" value="${esc(e.badge || '')}" placeholder="t.ex. Nyhet"></div>
+      <div class="field"><label>Ordning (lägre visas först)</label><input class="input" id="ps" inputmode="numeric" value="${e.sort ?? ''}"></div>
+    </div>
+    <div class="card stack" style="background:#FBFAFC;box-shadow:none;border:1px solid var(--line)">
+      <b>🔒 Bara för dig (syns inte i butiken)</b>
+      <div class="grid g2">
+        <div class="field"><label>Leverantör</label><select class="input" id="xs">${SUPPLIERS.map(([k, n]) => `<option value="${k}" ${k === (pr.supplier || 'cj') ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        <div class="field"><label>Art.nr hos leverantören</label><input class="input" id="xk" maxlength="60" value="${esc(pr.sku || '')}"></div>
+      </div>
+      <div class="field"><label>Länk till produkten hos leverantören</label><input class="input" id="xu" value="${esc(pr.url || '')}" placeholder="https://..."></div>
+      <div class="grid g2">
+        <div class="field"><label>Inköpspris (kr)</label><input class="input" id="xc" inputmode="decimal" value="${pr.cost ?? ''}"></div>
+        <div class="field"><label>Frakt från leverantören (kr)</label><input class="input" id="xf" inputmode="decimal" value="${pr.shipCost ?? ''}"></div>
+      </div>
+      <div data-margin class="small"></div>
+    </div>
+    <label class="check"><input type="checkbox" id="pa" ${e.active ? 'checked' : ''}> Visa i butiken</label>
+    <p class="error hidden"></p>
+    <div class="row" style="justify-content:space-between">${p ? '<button class="btn danger" data-del>Ta bort</button>' : '<span></span>'}
+      <div class="row"><button class="btn" data-close>Avbryt</button><button class="btn primary" data-save>Spara</button></div></div>`);
+  const $ = (id) => m.el.querySelector('#' + id);
+  const err = m.el.querySelector('.error');
+  const imgs = () => $('pi').value.split('\n').map((s) => s.trim()).filter((s) => /^https:\/\//.test(s)).slice(0, 8);
+  const live = () => {
+    m.el.querySelector('[data-prev]').innerHTML = imgs().map((u) => `<img src="${esc(u)}" alt="" width="56" height="56" style="border-radius:10px;object-fit:cover;background:#F3F0F6">`).join('');
+    const x = margin(num($('pp').value), num($('xc').value), num($('xf').value));
+    m.el.querySelector('[data-margin]').innerHTML = !x ? '<span class="muted">Fyll i pris och inköpspris så räknas vinsten ut.</span>'
+      : `Pris utan moms <b>${kr(x.ex)}</b> − inköp − frakt − kortavgift ca ${kr(x.fee)} = <b style="color:${x.profit < 0 ? 'var(--danger)' : '#1F5A41'}">vinst ${kr(x.profit)} (${Math.round(x.pct)} %)</b>`;
+  };
+  ['pi', 'pp', 'xc', 'xf'].forEach((id) => $(id).addEventListener('input', live));
+  live();
+  m.el.querySelector('[data-save]').onclick = async (ev) => {
+    const title = $('pt').value.trim();
+    const price = num($('pp').value);
+    const fail = (t) => { err.textContent = t; err.classList.remove('hidden'); };
+    if (!title) return fail('Skriv ett namn.');
+    if (!price || price < 1) return fail('Skriv ett pris.');
+    const url = $('xu').value.trim();
+    if (url && !/^https:\/\//.test(url)) return fail('Länken till leverantören måste börja med https://');
+    const id = p?.id || `${slugify(title) || 'produkt'}-${Date.now().toString(36).slice(-4)}`;
+    const cp = num($('pc').value);
+    const pub = {
+      title, price, comparePrice: cp && cp > price ? cp : null, category: $('pk').value, delivery: $('pd').value.trim(),
+      description: $('pde').value.trim(), images: imgs(), badge: $('pb').value.trim(), sort: num($('ps').value),
+      active: $('pa').checked, updatedAt: serverTimestamp()
+    };
+    const priv = { supplier: $('xs').value, sku: $('xk').value.trim(), url, cost: num($('xc').value), shipCost: num($('xf').value), updatedAt: serverTimestamp() };
+    await busy(ev.currentTarget, async () => {
+      try {
+        await setDoc(doc(db, 'products', id), p ? pub : { ...pub, createdAt: serverTimestamp() }, { merge: true });
+        await setDoc(doc(db, 'productsPrivate', id), priv, { merge: true });
+        m.close(); toast(pub.active ? 'Sparat. Produkten syns i butiken.' : 'Sparat. Produkten är dold.'); shopPage(main);
+      } catch (ex) { fail(errText(ex)); }
+    });
+  };
+  m.el.querySelector('[data-del]')?.addEventListener('click', async () => {
+    if (!(await confirmBox('Ta bort produkten?', 'Den försvinner från butiken.'))) return;
+    try { await deleteDoc(doc(db, 'products', p.id)); await deleteDoc(doc(db, 'productsPrivate', p.id)).catch(() => {}); m.close(); toast('Borttagen.'); shopPage(main); } catch (ex) { toast(errText(ex)); }
+  });
+}
+
+function editShopSettings(main, s) {
+  const m = modal(`
+    <h2>Butikens inställningar</h2>
+    <div class="grid g2">
+      <div class="field"><label>Fri frakt över (kr)</label><input class="input" id="sf" inputmode="numeric" value="${s.freeShippingOver ?? ''}"></div>
+      <div class="field"><label>Fraktpris annars (kr)</label><input class="input" id="sp" inputmode="numeric" value="${s.shippingPrice ?? ''}"></div>
+    </div>
+    <div class="field"><label>Kategorier (en per rad: emoji och namn)</label><textarea class="input" id="sc" style="min-height:120px">${esc(s.categories.map((c) => `${c.emoji || ''} ${c.name}`.trim()).join('\n'))}</textarea></div>
+    <div class="field"><label>Meddelande överst i butiken (valfritt)</label><input class="input" id="sn" maxlength="140" value="${esc(s.notice || '')}" placeholder="t.ex. Fri frakt hela november!"></div>
+    <p class="small muted" style="margin:0">Byter du namn på en kategori kan produkterna i den behöva väljas om.</p>
+    <p class="error hidden"></p>
+    <div class="row" style="justify-content:flex-end"><button class="btn" data-close>Avbryt</button><button class="btn primary" data-save>Spara</button></div>`);
+  m.el.querySelector('[data-save]').onclick = async (ev) => {
+    const old = new Map(s.categories.map((c) => [c.name.toLowerCase(), c.id]));
+    const categories = m.el.querySelector('#sc').value.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 20).map((l) => {
+      const mm = l.match(/^(\p{Extended_Pictographic}[\u{FE0F}\u{200D}\p{Extended_Pictographic}]*)?\s*(.+)$/u);
+      const name = (mm?.[2] || l).trim();
+      return { id: old.get(name.toLowerCase()) || slugify(name) || 'kat' + Date.now().toString(36), name, emoji: mm?.[1] || '' };
+    });
+    if (!categories.length) { const er = m.el.querySelector('.error'); er.textContent = 'Lägg till minst en kategori.'; er.classList.remove('hidden'); return; }
+    await busy(ev.currentTarget, async () => {
+      try {
+        await setDoc(doc(db, 'shop', 'settings'), { freeShippingOver: num(m.el.querySelector('#sf').value) ?? 0, shippingPrice: num(m.el.querySelector('#sp').value) ?? 0,
+          categories, notice: m.el.querySelector('#sn').value.trim(), open: !!s.open, updatedAt: serverTimestamp() }, { merge: true });
+        m.close(); toast('Sparat.'); shopPage(main);
+      } catch (ex) { toast(errText(ex)); }
+    });
+  };
 }
