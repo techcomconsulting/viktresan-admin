@@ -554,6 +554,24 @@ async function shopPage(main) {
   main.querySelector('[data-settings]').onclick = () => editShopSettings(main, settings);
 }
 
+// Gör bilden liten (max 900 px, jpg) så den får plats i databasen.
+function shrinkImg(file) {
+  return new Promise((ok, no) => {
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, 900 / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(img.width * s); cv.height = Math.round(img.height * s);
+      const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
+      cx.drawImage(img, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(img.src);
+      ok(cv.toDataURL('image/jpeg', 0.8));
+    };
+    img.onerror = no;
+    img.src = URL.createObjectURL(file);
+  });
+}
+
 function editProduct(main, p, settings) {
   const e = p || { active: false, images: [], _p: { supplier: 'cj' } };
   const pr = e._p || {};
@@ -569,8 +587,11 @@ function editProduct(main, p, settings) {
       <div class="field"><label>Leveranstid</label><input class="input" id="pd" maxlength="40" value="${esc(e.delivery || '5–10 arbetsdagar')}"></div>
     </div>
     <div class="field"><label>Beskrivning</label><textarea class="input" id="pde" maxlength="3000" style="min-height:120px">${esc(e.description || '')}</textarea></div>
-    <div class="field"><label>Bilder (en länk per rad, första bilden visas först)</label><textarea class="input" id="pi" placeholder="https://...">${esc((e.images || []).join('\n'))}</textarea></div>
-    <div data-prev class="row" style="flex-wrap:wrap;gap:6px"></div>
+    <div class="field"><label>Bilder</label>
+      <label class="btn" style="align-self:flex-start;cursor:pointer">📷 Ladda upp bild<input type="file" id="pf" accept="image/*" multiple hidden></label>
+      <span class="muted small">Från mobilen eller datorn. Högst 4 uppladdade bilder. Första bilden visas först.</span></div>
+    <div data-prev class="row" style="flex-wrap:wrap;gap:8px"></div>
+    <div class="field"><label>Eller klistra in bildlänkar (en per rad)</label><textarea class="input" id="pi" placeholder="https://...">${esc((e.images || []).filter((u) => !u.startsWith('data:')).join('\n'))}</textarea></div>
     <div class="grid g2">
       <div class="field"><label>Etikett (valfritt)</label><input class="input" id="pb" maxlength="20" value="${esc(e.badge || '')}" placeholder="t.ex. Nyhet"></div>
       <div class="field"><label>Ordning (lägre visas först)</label><input class="input" id="ps" inputmode="numeric" value="${e.sort ?? ''}"></div>
@@ -594,14 +615,23 @@ function editProduct(main, p, settings) {
       <div class="row"><button class="btn" data-close>Avbryt</button><button class="btn primary" data-save>Spara</button></div></div>`);
   const $ = (id) => m.el.querySelector('#' + id);
   const err = m.el.querySelector('.error');
-  const imgs = () => $('pi').value.split('\n').map((s) => s.trim()).filter((s) => /^https:\/\//.test(s)).slice(0, 8);
+  let uploads = (e.images || []).filter((u) => u.startsWith('data:image/'));
+  const links = () => $('pi').value.split('\n').map((s) => s.trim()).filter((s) => /^https:\/\//.test(s));
+  const imgs = () => [...uploads, ...links()].slice(0, 8);
   const live = () => {
-    m.el.querySelector('[data-prev]').innerHTML = imgs().map((u) => `<img src="${esc(u)}" alt="" width="56" height="56" style="border-radius:10px;object-fit:cover;background:#F3F0F6">`).join('');
+    m.el.querySelector('[data-prev]').innerHTML = imgs().map((u, i) => `<span style="position:relative;display:inline-block"><img src="${esc(u)}" alt="" width="64" height="64" style="border-radius:10px;object-fit:cover;background:#F3F0F6;display:block">${i < uploads.length ? `<button type="button" data-rm="${i}" aria-label="Ta bort bild" style="position:absolute;top:-6px;right:-6px;width:24px;height:24px;border-radius:12px;border:0;background:#1B1D1C;color:#fff;cursor:pointer;line-height:1">×</button>` : ''}</span>`).join('');
+    m.el.querySelectorAll('[data-rm]').forEach((b) => (b.onclick = () => { uploads.splice(Number(b.dataset.rm), 1); live(); }));
     const x = margin(num($('pp').value), num($('xc').value), num($('xf').value));
     m.el.querySelector('[data-margin]').innerHTML = !x ? '<span class="muted">Fyll i pris och inköpspris så räknas vinsten ut.</span>'
       : `Pris utan moms <b>${kr(x.ex)}</b> − inköp − frakt − kortavgift ca ${kr(x.fee)} = <b style="color:${x.profit < 0 ? 'var(--danger)' : '#1F5A41'}">vinst ${kr(x.profit)} (${Math.round(x.pct)} %)</b>`;
   };
   ['pi', 'pp', 'xc', 'xf'].forEach((id) => $(id).addEventListener('input', live));
+  $('pf').addEventListener('change', async (ev) => {
+    const files = [...ev.target.files].slice(0, 4 - uploads.length);
+    if (ev.target.files.length > files.length) toast('Högst 4 uppladdade bilder per produkt.');
+    for (const f of files) { try { uploads.push(await shrinkImg(f)); } catch { toast('Bilden gick inte att läsa.'); } }
+    ev.target.value = ''; live();
+  });
   live();
   m.el.querySelector('[data-save]').onclick = async (ev) => {
     const title = $('pt').value.trim();
