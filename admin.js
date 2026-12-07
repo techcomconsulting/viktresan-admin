@@ -84,6 +84,7 @@ const PAGES = [
   ['lankar', '🔗', 'Reklamlänkar', linksPage],
   ['nyheter', '📣', 'Nyheter', newsPage],
   ['varor', '🥫', 'Varor', foodsPage],
+  ['meddelanden', '✉️', 'Meddelanden', messagesPage],
   ['tips', '💡', 'Tips från användare', feedbackPage],
   ['inlagg', '💬', 'Offentliga inlägg', postsPage]
 ];
@@ -144,7 +145,7 @@ async function aiStats() {
 async function safeCount(q) { try { return (await getCountFromServer(q)).data().count; } catch { return null; } }
 
 async function overviewPage(main) {
-  const [statsS, membersS, clicksS, foods, posts, anns, cfgS, aiS, fbNew] = await Promise.all([
+  const [statsS, membersS, clicksS, foods, posts, anns, cfgS, aiS, fbNew, msgNew] = await Promise.all([
     getDoc(doc(db, 'stats', 'users')).catch(() => null),
     getDocs(collection(db, 'stats', 'users', 'members')).catch(() => null),
     getDocs(collection(db, 'tipClicks')).catch(() => null),
@@ -153,7 +154,8 @@ async function overviewPage(main) {
     getDocs(collection(db, 'announcements')).catch(() => null),
     getDoc(doc(db, 'config', 'app')).catch(() => null),
     aiStats(),
-    getDocs(collection(db, 'feedback')).then((x) => x.docs.filter((d) => d.data().status !== 'done').length).catch(() => null)
+    getDocs(collection(db, 'feedback')).then((x) => x.docs.filter((d) => d.data().status !== 'done').length).catch(() => null),
+    getDocs(collection(db, 'messages')).then((x) => x.docs.filter((d) => d.data().status !== 'done').length).catch(() => null)
   ]);
   const cfg = cfgS?.exists() ? cfgS.data() : {};
   const ai = aiS || {};
@@ -188,6 +190,7 @@ async function overviewPage(main) {
           <tr><td>Varor som användare lagt till</td><td class="r num"><b>${foods ?? '–'}</b></td></tr>
           <tr><td>Offentliga inlägg</td><td class="r num"><b>${posts ?? '–'}</b></td></tr>
           <tr><td>Aktiva nyheter</td><td class="r num"><b>${activeAnn}</b></td></tr>
+          <tr><td><a href="#/meddelanden">Nya meddelanden (kontaktformulär)</a></td><td class="r num"><b>${msgNew ?? '–'}</b></td></tr>
           <tr><td><a href="#/tips">Nya tips från användare</a></td><td class="r num"><b>${fbNew ?? '–'}</b></td></tr>
         </table></div>
     </div>
@@ -457,6 +460,39 @@ async function postsPage(main) {
   main.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => {
     if (!(await confirmBox('Ta bort inlägget?', 'Det försvinner för alla. Använd bara för olämpligt innehåll.'))) return;
     try { await deleteDoc(doc(db, 'posts', b.dataset.del)); toast('Borttaget.'); postsPage(main); } catch (ex) { toast(errText(ex)); }
+  }));
+}
+
+// ---------- Meddelanden från kontaktformuläret (viktresan.online/butik/#/kontakt) ----------
+const MSG_TOPIC = { order: '📦 Beställning', product: '🛍️ Produkt', app: '📱 Appen', return: '↩️ Ånger/retur', other: '💬 Övrigt' };
+let msgFilter = 'new';
+async function messagesPage(main) {
+  const s = await getDocs(collection(db, 'messages'));
+  const all = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (toD(b.at) || 0) - (toD(a.at) || 0));
+  const list = msgFilter === 'new' ? all.filter((f) => f.status !== 'done') : all;
+  const nNew = all.filter((f) => f.status !== 'done').length;
+  main.innerHTML = `
+    <div class="between"><div><h1>Meddelanden</h1><span class="muted">Det som skickats via kontaktformuläret. Svara via e-post.</span></div></div>
+    <div class="row" style="gap:8px">
+      <button class="btn ${msgFilter === 'new' ? 'primary' : ''} sm" data-f="new">Nya (${nNew})</button>
+      <button class="btn ${msgFilter === 'all' ? 'primary' : ''} sm" data-f="all">Alla (${all.length})</button>
+    </div>
+    ${list.length ? list.map((f) => `<div class="card stack" style="${f.status === 'done' ? 'opacity:.6' : ''}">
+      <div class="between"><span class="chip good">${MSG_TOPIC[f.topic] || 'Meddelande'}</span><span class="small muted">${dShort(toD(f.at))}</span></div>
+      <div><b>${esc(f.name || 'Okänd')}</b> · <span class="small" style="user-select:all">${esc(f.email || '')}</span>${f.order ? ` · <span class="small muted">Order: ${esc(f.order)}</span>` : ''}</div>
+      <p style="margin:0;white-space:pre-wrap;font-size:15px">${esc(f.text)}</p>
+      <div class="row" style="gap:8px;justify-content:flex-end;flex-wrap:wrap">
+        <a class="btn sm" href="mailto:${encodeURIComponent(f.email || '')}?subject=${encodeURIComponent('Svar från Viktresan')}">Svara</a>
+        ${f.status === 'done' ? '<span class="small muted">✓ Klar</span>' : `<button class="btn sm" data-done="${f.id}">Markera som klar</button>`}
+        <button class="btn danger sm" data-del="${f.id}">Ta bort</button></div>
+    </div>`).join('') : `<div class="card empty">${msgFilter === 'new' ? 'Inga nya meddelanden.' : 'Inga meddelanden än.'}</div>`}`;
+  main.querySelectorAll('[data-f]').forEach((b) => (b.onclick = () => { msgFilter = b.dataset.f; messagesPage(main); }));
+  main.querySelectorAll('[data-done]').forEach((b) => (b.onclick = () => busy(b, async () => {
+    try { await setDoc(doc(db, 'messages', b.dataset.done), { status: 'done' }, { merge: true }); messagesPage(main); } catch (ex) { toast(errText(ex)); }
+  })));
+  main.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => {
+    if (!(await confirmBox('Ta bort meddelandet?', ''))) return;
+    try { await deleteDoc(doc(db, 'messages', b.dataset.del)); toast('Borttaget.'); messagesPage(main); } catch (ex) { toast(errText(ex)); }
   }));
 }
 
